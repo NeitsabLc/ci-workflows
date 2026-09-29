@@ -1,0 +1,82 @@
+name: Analyse Betterleaks réutilisable
+
+on:
+  workflow_call:
+    inputs:
+      baseline:
+        description: Chemin facultatif du fichier de référence Betterleaks
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  betterleaks:
+    name: Recherche de secrets Betterleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      BETTERLEAKS_IMAGE: ghcr.io/betterleaks/betterleaks:v1.7.2@sha256:1eb5e0920b47afe43f76671bc678c9fd4fd40c2d0c9b88a16f28021fd12d2347
+    steps:
+      - name: Récupérer tout l’historique de la branche
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Analyser les commits et l’arbre proposé
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASELINE: ${{ inputs.baseline }}
+        shell: bash
+        run: |
+          options=(--redact)
+          if [ -n "$BASELINE" ]; then
+            test -f "$BASELINE"
+            options+=(--config "/src/$BASELINE")
+          fi
+
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --volume "$GITHUB_WORKSPACE:/src" \
+            "$BETTERLEAKS_IMAGE" git /src \
+            --log-opts="$BASE_SHA..$HEAD_SHA" \
+            --report-path /src/betterleaks.sarif \
+            --report-format sarif \
+            "${options[@]}"
+
+          rm -rf .betterleaks-worktree
+          mkdir .betterleaks-worktree
+          git archive "$HEAD_SHA" | tar -x -C .betterleaks-worktree
+
+          directory_options=(--redact --verbose)
+          if [ -n "$BASELINE" ]; then
+            directory_options+=(--config "/src/$BASELINE")
+          fi
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --volume "$GITHUB_WORKSPACE/.betterleaks-worktree:/src:ro" \
+            "$BETTERLEAKS_IMAGE" dir /src \
+            "${directory_options[@]}"
+
+      - name: Publier le rapport Betterleaks dans GitHub Security
+        if: ${{ always() && hashFiles('betterleaks.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4
+        with:
+          sarif_file: betterleaks.sarif
+          category: betterleaks
+
+      - name: Conserver le rapport Betterleaks
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: betterleaks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: betterleaks.sarif
+          if-no-files-found: ignore
+          retention-days: 7

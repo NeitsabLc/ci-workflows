@@ -1,0 +1,25 @@
+name: Validation du titre de pull request
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-title:
+    name: Convention du titre de PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Valider le titre Conventional Commits
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: bash
+        run: |
+          motif='^(feat|fix|perf|refactor|deps|docs|test|build|ci|chore|style|security|revert)(\([[:alnum:]_.\/-]+\))?!?: .+'
+          if ! printf '%s\n' "$PR_TITLE" | grep -Eq "$motif"; then
+            echo 'Le titre de la PR doit suivre Conventional Commits.' >&2
+            echo 'Exemples : feat: ajouter un export, fix(auth): corriger la connexion.' >&2
+            exit 1
+          fi
